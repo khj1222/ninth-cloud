@@ -25,8 +25,9 @@ namespace NinthCloud
             int i = Array.IndexOf(A, k);
             return i >= 0 && i + 1 < A.Length ? A[i + 1] : def;
         }
-        public static float F(string k, float def) => float.Parse(Get(k, def.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
-        public static int I(string k, int def) => int.Parse(Get(k, def.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+        // malformed values fall back to the default instead of throwing in Awake
+        public static float F(string k, float def) => float.TryParse(Get(k, null), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : def;
+        public static int I(string k, int def) => int.TryParse(Get(k, null), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : def;
         public static string BoardPath => Get("-board", System.IO.Path.Combine(Application.persistentDataPath, "leaderboard.json"));
     }
 
@@ -76,6 +77,9 @@ namespace NinthCloud
         readonly List<Block> _debris = new List<Block>();
         readonly List<SkyTower> _skyline = new List<SkyTower>();
         bool _skylineHasBots;
+        string _skylineDay;
+        List<ScoreEntry> _titleTop = new List<ScoreEntry>();
+        int _titleCount, _titleSummits;
         Block _moving;
         Transform _crown; float _crownH, _crownT;
         System.Random _rng = new System.Random();
@@ -202,7 +206,13 @@ namespace NinthCloud
         /// Today's best towers side by side (the newest one always included), tallest in the middle.
         void BuildSkyline()
         {
-            var top = _board.Top(Leaderboard.Today, SkylineMax);
+            _skylineDay = Leaderboard.Today;
+            if (_justBuilt != null && _justBuilt.day != _skylineDay) _justBuilt = null;
+            _board.Reload();
+            _titleTop = _board.Top(_skylineDay, 10);
+            _titleCount = _board.CountToday();
+            _titleSummits = _board.SummitsToday();
+            var top = _board.Top(_skylineDay, SkylineMax);
             if (_justBuilt != null && top.Find(e => e.time == _justBuilt.time && e.day == _justBuilt.day) == null)
             {
                 if (top.Count >= SkylineMax) top.RemoveAt(top.Count - 1);
@@ -222,7 +232,7 @@ namespace NinthCloud
                 var e = top[i];
                 var at = new Vector3(slots[i] * spacing, 0, (i % 3) * 1.2f);
                 var floors = TowerCode.Decode(e.tower);
-                float h = _kit.BuildTower(_root, at, floors, _every, e.clouds, e.summit);
+                float h = _kit.BuildTower(_root, at, floors, e.every > 0 ? e.every : _every, e.clouds, e.summit);
                 var last = floors.Count > 0 ? floors[floors.Count - 1] : new FloorRec();
                 if (e == _justBuilt || (_justBuilt != null && e.time == _justBuilt.time && e.day == _justBuilt.day)) _justBuilt = e;
                 _skyline.Add(new SkyTower { Entry = e, Top = at + new Vector3(last.cx, h, last.cz) });
@@ -276,19 +286,28 @@ namespace NinthCloud
             _phaseTime = 0;
             _score = _floors * 10 + _perfects * 5 + _cloudsPassed * CloudBonus + _bonus;
             _title = BuildingName();
-            // the crown rises out of the top floor
-            var size = _topSize;
-            _crown = _kit.Crown(_root, new Vector3(_topCenter.x, TopY, _topCenter.y), size, _cloudsPassed, _summit, out _crownH);
-            _crown.localPosition += Vector3.down * (_crownH + 0.1f);
+            // the crown grows upwards from the roof (scaled from flat, so nothing slides through the facade)
+            _crown = _kit.Crown(_root, new Vector3(_topCenter.x, TopY, _topCenter.y), _topSize, _cloudsPassed, _summit, out _crownH);
+            _crown.localScale = new Vector3(1f, 0.001f, 1f);
             _crownT = 0;
-            // save right away so a walk-away still adds the tower to the skyline; initials only rename it
-            _last = new ScoreEntry
+            _endMouseReleased = false; _touched = false; _lastInputAt = 0;
+            GUIUtility.hotControl = 0; // a mouse-down left over from play must not complete an end-screen button
+            if (_floors == 0)
             {
-                name = "???", score = _score, floors = _floors, clouds = _cloudsPassed, summit = _summit, title = _title,
-                tower = TowerCode.Encode(_recs), day = Leaderboard.Today, time = DateTime.Now.ToString("HH:mm:ss.fff"),
-            };
-            _lastRank = _board.Add(_last);
-            _justBuilt = _last;
+                // nothing was built: don't put an empty lot on the skyline
+                _last = null; _named = true; _signedAt = 0; _lastRank = 0;
+            }
+            else
+            {
+                // save right away so a walk-away still adds the tower to the skyline; initials only rename it
+                _last = new ScoreEntry
+                {
+                    name = "???", score = _score, floors = _floors, clouds = _cloudsPassed, summit = _summit, title = _title, every = _every,
+                    tower = TowerCode.Encode(_recs), day = Leaderboard.Today, time = DateTime.Now.ToString("HH:mm:ss.fff"),
+                };
+                _lastRank = _board.Add(_last);
+                _justBuilt = _last;
+            }
             Sfx.Play(reason == 2 ? Sfx.Win : Sfx.Lose, 0.8f);
             if (_auto)
                 Debug.Log($"[ROUND] {_round} sigma={_botSigma} every={_every} reason={reason} summit={_summit} floors={_floors} perfects={_perfects} clouds={_cloudsPassed} " +
@@ -299,12 +318,27 @@ namespace NinthCloud
         {
             if (_named) return;
             _named = true;
-            _board.Rename(_last, name);
+            if (_last != null) _board.Rename(_last, Clean(name));
             _phaseTime = Mathf.Max(_phaseTime, 1.2f);
             _signedAt = _phaseTime;
         }
-        float _signedAt;
+        float _signedAt, _lastInputAt;
+        bool _endMouseReleased, _touched;
 
+        /// Three letters shown on a public screen all day: block the obvious offensive ones.
+        static readonly HashSet<string> Blocked = new HashSet<string>
+        {
+            "ASS", "CUM", "COK", "DIK", "DIC", "FAG", "FCK", "FUC", "FUK", "FUQ", "JIZ", "KKK", "KYS",
+            "NIG", "NGR", "SEX", "SHT", "TIT", "VAG", "WTF", "XXX", "PUS", "POO", "PEE", "GAY", "HOE",
+        };
+        static string Clean(string s) => Blocked.Contains(s) ? "???" : s;
+
+        /// Leave the result screen. Initials the player started entering are kept; otherwise the tower stays "???".
+        void FinishEnd()
+        {
+            if (!_named && _touched) Sign(new string(_initials));
+            ToTitle();
+        }
         /// A name for the finished building, from its shape and how it was built.
         string BuildingName()
         {
@@ -497,6 +531,7 @@ namespace NinthCloud
             switch (Phase)
             {
                 case Phase.Title:
+                    if (Leaderboard.Today != _skylineDay) { ToTitle(); break; } // a new day starts with a new skyline
                     if (_auto ? _phaseTime > (_shotsDir != null ? 2.5f : 0.3f) : _phaseTime > 0.4f && Pressed()) StartRound();
                     break;
                 case Phase.Playing:
@@ -513,6 +548,7 @@ namespace NinthCloud
         {
             _timeLeft -= _dt;
             if (_timeLeft <= 0) { _timeLeft = 0; EndRound(0); return; }
+            if (!_auto && _floors == 0 && _phaseTime > 10f) { ToTitle(); return; } // started by a stray press, nobody playing
 
             _slide += _dt * _speed;
             if (_slide > 1f) { _slide = 1f; _speed = -_speed; }
@@ -531,14 +567,15 @@ namespace NinthCloud
             if (drop) Drop();
         }
 
+        const float EndInputDelay = 1.0f, EndIdle = 15f;
+
         void StepEnd()
         {
             if (_crown != null && _crownT < 1f)
             {
                 _crownT = Mathf.Min(1f, _crownT + _dt / 1.1f);
                 float k = 1f - Mathf.Pow(1f - Mathf.Clamp01((_crownT - 0.25f) / 0.75f), 3f);
-                var p = _crown.localPosition;
-                _crown.localPosition = new Vector3(p.x, TopY - (_crownH + 0.1f) * (1f - k), p.z);
+                _crown.localScale = new Vector3(1f, Mathf.Max(0.001f, k), 1f);
             }
             if (_auto)
             {
@@ -551,18 +588,20 @@ namespace NinthCloud
                 }
                 return;
             }
+            if (!Input.GetMouseButton(0)) _endMouseReleased = true;
             if (!_named)
             {
                 foreach (char ch in Input.inputString)
                 {
                     char c = char.ToUpperInvariant(ch);
-                    if (c >= 'A' && c <= 'Z' && _initialSlot < 3) _initials[_initialSlot++] = c;
-                    else if (ch == '\b' && _initialSlot > 0) _initialSlot--;
-                    else if (ch == '\n' || ch == '\r') Sign(new string(_initials));
+                    if (c >= 'A' && c <= 'Z' && _initialSlot < 3) { _initials[_initialSlot++] = c; _touched = true; _lastInputAt = _phaseTime; }
+                    else if (ch == '\b' && _initialSlot > 0) { _initialSlot--; _lastInputAt = _phaseTime; }
+                    else if ((ch == '\n' || ch == '\r') && _phaseTime > EndInputDelay) Sign(new string(_initials));
                 }
-                if (_phaseTime > 30f) ToTitle(); // walked away: the tower is already saved as "???"
+                bool skip = _phaseTime > 1.5f && (Input.GetKeyDown(KeyCode.Space) || (_endMouseReleased && Input.GetMouseButtonDown(0) && !_overButton));
+                if (skip || _phaseTime - Mathf.Max(_lastInputAt, 2f) > EndIdle) FinishEnd();
             }
-            else if (_phaseTime - _signedAt > 4f || (_phaseTime - _signedAt > 0.8f && Input.GetMouseButtonDown(0) && !_overButton)) ToTitle();
+            else if (_phaseTime - _signedAt > 4f || (_phaseTime - _signedAt > 0.8f && (Input.GetKeyDown(KeyCode.Space) || (Input.GetMouseButtonDown(0) && !_overButton)))) ToTitle();
         }
 
         // ------------------------------------------------------------ camera and sky

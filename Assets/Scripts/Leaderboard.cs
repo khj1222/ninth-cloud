@@ -15,6 +15,7 @@ namespace NinthCloud
         public bool summit;   // broke through the ninth cloud
         public string title;  // generated building name
         public string tower;  // encoded floors (TowerCode), used to rebuild the skyline
+        public int every;     // floors per cloud layer when it was built (0 = unknown)
         public string day;    // yyyy-MM-dd, local time
         public string time;   // HH:mm:ss.fff
     }
@@ -40,16 +41,21 @@ namespace NinthCloud
 
         public static string Today => DateTime.Now.ToString("yyyy-MM-dd");
 
+        /// Re-reads the file if it changed. A missing file keeps what is in memory (and the next save recreates it);
+        /// an unreadable file is copied aside and the backup is tried, so a bad read can never wipe the day's board.
         public bool Reload(bool force = false)
         {
             try
             {
-                if (!File.Exists(Path)) { _entries = new List<ScoreEntry>(); return true; }
+                if (!File.Exists(Path)) { _stamp = default; return false; }
                 var stamp = File.GetLastWriteTimeUtc(Path);
                 if (!force && stamp == _stamp) return false;
+                if (TryRead(Path, out var list)) { _entries = list; _stamp = stamp; return true; }
+                var aside = Path + ".bad-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+                try { File.Copy(Path, aside, true); } catch (Exception) { }
+                Debug.LogWarning("[BOARD] unreadable file copied to " + aside);
+                if (TryRead(Path + ".bak", out var bak) && bak.Count >= _entries.Count) _entries = bak;
                 _stamp = stamp;
-                var f = JsonUtility.FromJson<ScoreFile>(File.ReadAllText(Path));
-                _entries = f?.entries ?? new List<ScoreEntry>();
                 return true;
             }
             catch (Exception e)
@@ -57,6 +63,22 @@ namespace NinthCloud
                 Debug.LogWarning("[BOARD] read failed: " + e.Message);
                 return false;
             }
+        }
+
+        static bool TryRead(string path, out List<ScoreEntry> list)
+        {
+            list = null;
+            try
+            {
+                if (!File.Exists(path)) return false;
+                var text = File.ReadAllText(path);
+                if (string.IsNullOrWhiteSpace(text)) return false;
+                var f = JsonUtility.FromJson<ScoreFile>(text);
+                if (f?.entries == null) return false;
+                list = f.entries;
+                return true;
+            }
+            catch (Exception) { return false; }
         }
 
         /// Adds an entry and returns its 1-based rank among that day's scores.
@@ -97,8 +119,13 @@ namespace NinthCloud
                 var dir = System.IO.Path.GetDirectoryName(Path);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 var tmp = Path + ".tmp";
-                File.WriteAllText(tmp, JsonUtility.ToJson(new ScoreFile { entries = _entries }, true));
-                if (File.Exists(Path)) File.Replace(tmp, Path, null);
+                var bytes = System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(new ScoreFile { entries = _entries }, true));
+                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush(true); // on disk before the rename, so a power cut cannot leave an empty board
+                }
+                if (File.Exists(Path)) File.Replace(tmp, Path, Path + ".bak");
                 else File.Move(tmp, Path);
                 _stamp = File.GetLastWriteTimeUtc(Path);
             }

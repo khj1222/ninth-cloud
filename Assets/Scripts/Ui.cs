@@ -28,6 +28,7 @@ namespace NinthCloud
         Vector2 _offset;
         float _alpha = 1;
         Texture2D _disc, _soft, _fade;
+        readonly List<Rect> _labelRects = new List<Rect>();
 
         void LoadFonts()
         {
@@ -172,11 +173,12 @@ namespace NinthCloud
         bool Btn(Rect r, string label, float px, Color fill, Color ink, float radius = 16f)
         {
             var vr = V(r);
-            bool hover = vr.Contains(Event.current.mousePosition);
+            bool live = Phase != Phase.End || (_phaseTime >= EndInputDelay && _endMouseReleased);
+            bool hover = live && vr.Contains(Event.current.mousePosition);
             if (hover) _overButton = true;
             Round(r, hover ? Color.Lerp(fill, Color.white, 0.18f) : fill, radius);
             Label(r, label, px, ink, F.Bold);
-            return GUI.Button(vr, GUIContent.none, GUIStyle.none);
+            return live && GUI.Button(vr, GUIContent.none, GUIStyle.none);
         }
 
         /// World position -> virtual canvas position. Returns false when behind the camera.
@@ -227,25 +229,31 @@ namespace NinthCloud
             Label(new Rect(90 + wa, 36, 600, 160), "CLOUD", px, Color.white, F.Head, TextAnchor.MiddleLeft, true);
             Label(new Rect(96, 182, 900, 44), "One button. 60 seconds. Build a skyscraper above the ninth cloud.", 32, new Color(1, 1, 1, 0.9f), F.Bold, TextAnchor.MiddleLeft, true);
 
-            int n = _board.CountToday(), sum = _board.SummitsToday();
+            int n = _titleCount, sum = _titleSummits;
             string stat = n == 0 ? "TODAY'S SKYLINE IS EMPTY. BUILD THE FIRST TOWER!" : $"TODAY'S SKYLINE  ·  {n} tower{(n == 1 ? "" : "s")}  ·  ninth cloud reached {sum}×";
             var sr = new Rect(96, 240, Measure(stat, 26, F.Bold) + 48, 46);
             Round(sr, WithA(Pal.Gold, 0.18f), 23);
             Label(sr, stat, 26, Pal.Gold, F.Bold);
 
             // labels over the skyline towers
-            foreach (var t in _skyline)
-            {
-                if (!ToCanvas(t.Top + Vector3.up * 1.2f, out var p)) continue;
-                if ((p.x < 1000 && p.y < 380) || (p.x > 1380 && p.y < 600)) continue;
-                bool just = _justBuilt != null && t.Entry == _justBuilt;
-                if (just) Pill(p.x, p.y - 96, "JUST BUILT", 20, Pal.Gold, Pal.Ink, F.Bold, 14, 32);
-                Pill(p.x, p.y - 58, t.Entry.name, 26, just ? Pal.Gold : new Color(0.05f, 0.08f, 0.16f, 0.85f), just ? Pal.Ink : Color.white, F.Head, 16, 40);
-                Label(new Rect(p.x - 80, p.y - 18, 160, 26), $"{t.Entry.floors * MetersPerFloor} m", 20, just ? Pal.Gold : Pal.Dim, F.Bold);
-            }
+            _labelRects.Clear();
+            for (int pass = 0; pass < 2; pass++)
+                foreach (var t in _skyline) // the newest tower claims its space first; others skip overlaps
+                {
+                    bool just = _justBuilt != null && t.Entry == _justBuilt;
+                    if (just != (pass == 0)) continue;
+                    if (!ToCanvas(t.Top + Vector3.up * 1.2f, out var p)) continue;
+                    if ((p.x < 1000 && p.y < 380) || (p.x > 1380 && p.y < 600)) continue;
+                    var box = new Rect(p.x - 62, p.y - (just ? 100 : 62), 124, just ? 104 : 66);
+                    if (_labelRects.Exists(o => o.Overlaps(box))) continue;
+                    _labelRects.Add(box);
+                    if (just) Pill(p.x, p.y - 96, "JUST BUILT", 20, Pal.Gold, Pal.Ink, F.Bold, 14, 32);
+                    Pill(p.x, p.y - 58, t.Entry.name, 26, just ? Pal.Gold : new Color(0.05f, 0.08f, 0.16f, 0.85f), just ? Pal.Ink : Color.white, F.Head, 16, 40);
+                    Pill(p.x, p.y - 16, $"{t.Entry.floors * MetersPerFloor} m", 18, new Color(0.03f, 0.05f, 0.11f, 0.7f), just ? Pal.Gold : Color.white, F.Bold, 10, 26);
+                }
 
             // top 10
-            var top = _board.Top(Leaderboard.Today, 10);
+            var top = _titleTop;
             var R = new Rect(1430, 40, 440, 96 + 10 * 40);
             Card(R);
             Label(new Rect(R.x + 30, R.y + 18, 300, 44), "TODAY'S TOP 10", 28, Pal.Gold, F.Bold, TextAnchor.MiddleLeft);
@@ -346,7 +354,7 @@ namespace NinthCloud
             Label(new Rect(L.x + 40, L.y + 372, 560, 40), stats, Fit(stats, 30, F.Bold, 560), Color.white, F.Bold, TextAnchor.MiddleLeft);
             Round(new Rect(L.x + 40, L.y + 430, 560, 2), Pal.Line, 1);
             Label(new Rect(L.x + 40, L.y + 446, 560, 60), $"{_score} pts", 52, Color.white, F.Head, TextAnchor.MiddleLeft);
-            Label(new Rect(L.x + 40, L.y + 446, 560, 60), $"#{_lastRank} today", 36, _lastRank == 1 ? Pal.Gold : Pal.Steel, F.Head, TextAnchor.MiddleRight);
+            if (_lastRank > 0) Label(new Rect(L.x + 40, L.y + 446, 560, 60), $"#{_lastRank} today", 36, _lastRank == 1 ? Pal.Gold : Pal.Steel, F.Head, TextAnchor.MiddleRight);
             if (_summit) Label(new Rect(L.x + 40, L.y + 514, 560, 36), $"includes +{_bonus} time bonus", 26, Pal.Gold, F.Bold, TextAnchor.MiddleLeft);
             if (_summit) Label(new Rect(L.x + 40, L.y + 566, 560, 40), "you're on cloud nine.", 32, Color.white, F.Body, TextAnchor.MiddleLeft);
             else Label(new Rect(L.x + 40, L.y + 566, 560, 40), _cloudsPassed >= 6 ? "So close to the ninth cloud." : "Every cloud you pass adds a gold band.", 26, Pal.Dim, F.Body, TextAnchor.MiddleLeft);
@@ -356,24 +364,32 @@ namespace NinthCloud
             if (!_named)
             {
                 Label(new Rect(R.x, R.y + 36, R.width, 50), "SIGN YOUR TOWER", 36, Color.white, F.Head);
-                Label(new Rect(R.x, R.y + 84, R.width, 34), "type 3 letters, or use + / -", 24, Pal.Dim);
+                Label(new Rect(R.x, R.y + 84, R.width, 34), "type 3 letters + Enter, or use + / -", 24, Pal.Dim);
                 for (int i = 0; i < 3; i++)
                 {
                     float x = R.center.x - 190 + i * 140;
                     bool cur = i == Mathf.Min(_initialSlot, 2);
-                    if (Btn(new Rect(x, R.y + 150, 100, 62), "+", 42, new Color(1, 1, 1, 0.1f), Color.white)) { _initials[i] = Next(_initials[i], 1); _initialSlot = i + 1; }
+                    if (Btn(new Rect(x, R.y + 150, 100, 62), "+", 42, new Color(1, 1, 1, 0.1f), Color.white)) { _initials[i] = Next(_initials[i], 1); _initialSlot = i + 1; _touched = true; _lastInputAt = _phaseTime; }
                     var box = new Rect(x, R.y + 224, 100, 124);
                     Round(box, cur ? WithA(Pal.Gold, 0.15f) : new Color(0, 0, 0, 0.28f), 16);
                     Stroke(box, cur ? Pal.Gold : Pal.Line, cur ? 3 : 2, 16);
                     Label(box, _initials[i].ToString(), 92, cur ? Pal.Gold : Color.white, F.Head);
-                    if (Btn(new Rect(x, R.y + 360, 100, 62), "-", 42, new Color(1, 1, 1, 0.1f), Color.white)) { _initials[i] = Next(_initials[i], -1); _initialSlot = i + 1; }
+                    if (Btn(new Rect(x, R.y + 360, 100, 62), "-", 42, new Color(1, 1, 1, 0.1f), Color.white)) { _initials[i] = Next(_initials[i], -1); _initialSlot = i + 1; _touched = true; _lastInputAt = _phaseTime; }
                 }
                 if (Btn(new Rect(R.center.x - 180, R.y + 470, 360, 80), "ADD TO SKYLINE", 34, Pal.Gold, Pal.Ink, 40)) Sign(new string(_initials));
-                Label(new Rect(R.x, R.y + 570, R.width, 34), "Your tower is already saved. Initials are optional.", 22, Pal.Faint);
+                Label(new Rect(R.x, R.y + 566, R.width, 30), "Your tower is already saved. Initials are optional.", 22, Pal.Faint);
+                int left = Mathf.CeilToInt(Mathf.Max(0f, EndIdle - (_phaseTime - Mathf.Max(_lastInputAt, 2f))));
+                Label(new Rect(R.x, R.y + 596, R.width, 30), $"SPACE or click outside to skip  ·  {left}", 22, Pal.Faint);
+            }
+            else if (_last == null)
+            {
+                Label(new Rect(R.x, R.y + 230, R.width, 60), "NOTHING BUILT", 56, Pal.Steel, F.Head, TextAnchor.MiddleCenter, true);
+                Label(new Rect(R.x, R.y + 300, R.width, 44), "drop at least one floor to join the skyline", 28, Color.white, F.Bold);
+                Label(new Rect(R.x, R.y + 560, R.width, 34), "click to continue", 22, Pal.Faint);
             }
             else
             {
-                Label(new Rect(R.x, R.y + 210, R.width, 70), $"{_last?.name} TOWER", 64, Pal.Gold, F.Head, TextAnchor.MiddleCenter, true);
+                Label(new Rect(R.x, R.y + 210, R.width, 70), $"{_last.name} TOWER", 64, Pal.Gold, F.Head, TextAnchor.MiddleCenter, true);
                 Label(new Rect(R.x, R.y + 290, R.width, 44), "joins today's skyline", 34, Color.white, F.Bold);
                 Label(new Rect(R.x, R.y + 560, R.width, 34), "click to continue", 22, Pal.Faint);
             }
