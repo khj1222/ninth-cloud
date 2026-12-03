@@ -1,6 +1,6 @@
 using UnityEngine;
 
-namespace Skyline
+namespace NinthCloud
 {
     /// Tiny synthesized sound effects, generated at start-up (no audio files, nothing licensed).
     public static class Sfx

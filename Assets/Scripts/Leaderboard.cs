@@ -3,17 +3,20 @@ using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
 
-namespace Skyline
+namespace NinthCloud
 {
     [Serializable]
     public class ScoreEntry
     {
         public string name;
         public int score;
-        public int kills;
-        public bool held;
-        public string day;   // yyyy-MM-dd, local time
-        public string time;  // HH:mm:ss
+        public int floors;
+        public int clouds;    // cloud layers passed (0..9)
+        public bool summit;   // broke through the ninth cloud
+        public string title;  // generated building name
+        public string tower;  // encoded floors (TowerCode), used to rebuild the skyline
+        public string day;    // yyyy-MM-dd, local time
+        public string time;   // HH:mm:ss.fff
     }
 
     [Serializable]
@@ -22,8 +25,7 @@ namespace Skyline
         public List<ScoreEntry> entries = new List<ScoreEntry>();
     }
 
-    /// Local, offline leaderboard stored as JSON. Several processes (game + display monitor)
-    /// can share one file: the writer replaces it atomically, readers poll its timestamp.
+    /// Local, offline leaderboard stored as JSON. The writer replaces the file atomically.
     public class Leaderboard
     {
         public readonly string Path;
@@ -57,24 +59,24 @@ namespace Skyline
             }
         }
 
-        /// Adds an entry and returns its 1-based rank among today's scores.
+        /// Adds an entry and returns its 1-based rank among that day's scores.
         public int Add(ScoreEntry e)
         {
             Reload();
             _entries.Add(e);
             Save();
-            var today = Top(e.day, int.MaxValue);
-            return today.IndexOf(e) + 1;
+            return Top(e.day, int.MaxValue).IndexOf(e) + 1;
         }
 
-        /// Rank the score would get today (1-based), without saving.
-        public int RankFor(int score)
+        /// Renames a saved entry (matched by day + time + score), e.g. "???" -> initials.
+        public void Rename(ScoreEntry e, string name)
         {
             Reload();
-            int rank = 1;
-            foreach (var x in _entries)
-                if (x.day == Today && x.score > score) rank++;
-            return rank;
+            var hit = _entries.Find(x => x.day == e.day && x.time == e.time && x.score == e.score);
+            e.name = name;
+            if (hit == null) return;
+            hit.name = name;
+            Save();
         }
 
         public List<ScoreEntry> Top(string day, int n)
@@ -86,6 +88,7 @@ namespace Skyline
         }
 
         public int CountToday() => _entries.FindAll(x => x.day == Today).Count;
+        public int SummitsToday() => _entries.FindAll(x => x.day == Today && x.summit).Count;
 
         void Save()
         {

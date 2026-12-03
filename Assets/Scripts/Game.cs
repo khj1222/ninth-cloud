@@ -1,15 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 
-namespace Skyline
+namespace NinthCloud
 {
     static class Boot
     {
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Start()
         {
-            var go = new GameObject("Skyline");
+            var go = new GameObject("NinthCloud");
             UnityEngine.Object.DontDestroyOnLoad(go);
             go.AddComponent<Game>();
         }
@@ -24,193 +25,328 @@ namespace Skyline
             int i = Array.IndexOf(A, k);
             return i >= 0 && i + 1 < A.Length ? A[i + 1] : def;
         }
-        public static string BoardPath =>
-            Get("-board", System.IO.Path.Combine(Application.persistentDataPath, "leaderboard.json"));
+        public static float F(string k, float def) => float.Parse(Get(k, def.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+        public static int I(string k, int def) => int.Parse(Get(k, def.ToString(CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+        public static string BoardPath => Get("-board", System.IO.Path.Combine(Application.persistentDataPath, "leaderboard.json"));
     }
 
     class Block
     {
-        public GameObject Go;
-        public Transform Tr;
-        public Renderer R;
+        public MeshRenderer R;
+        public Transform Tr => R.transform;
         public Vector3 Vel, Spin;
         public float Life;
     }
 
+    struct SkyTower { public ScoreEntry Entry; public Vector3 Top; }
+
     public enum Phase { Title, Playing, End }
 
-    /// One-button tower stacking: drop the sliding floor onto the tower, the overhang is cut off.
-    /// Climb through cloud layers (each one adds time) before the clock runs out or you miss.
-    public class Game : MonoBehaviour
+    /// Ninth Cloud: one-button skyscraper. Drop the sliding floor onto the tower; the overhang is cut off.
+    /// Pass nine cloud layers before the clock runs out. Every finished tower joins today's skyline.
+    public partial class Game : MonoBehaviour
     {
-        const float FloorH = 0.5f;
+        const float FloorH = Kit.FloorH;
         const float MetersPerFloor = 4f;
         const float StartSize = 3f;
         const float Swing = 4.2f;          // how far the floor slides out
         const float PerfectTol = 0.09f;
         const float StartTime = 60f;
-        const int CloudEvery = 10;          // floors between cloud layers
-        const int CloudBonus = 50;      // points per cloud layer
-        const int GrowEvery = 3;            // perfect streak needed to regrow
+        const int Layers = 9;              // the ninth cloud is the summit
+        const int CloudBonus = 50;
+        const int GrowEvery = 3;           // perfect streak needed to regrow
+        const int SkylineMax = 12;
+
+        int _every = 6;                    // floors between cloud layers (tuned with bot sweeps; -every overrides)
+        int SummitFloor => _every * Layers;
 
         public Phase Phase { get; private set; } = Phase.Title;
 
-        float _timeLeft, _phaseTime, _slide, _speed, _shake, _camY, _camDist;
-        int _floors, _perfects, _streak, _score, _round, _cloudsPassed;
-        bool _axisX, _missed;
-        Vector2 _topCenter, _topSize;      // x/z of the current top floor
-        string _banner; float _bannerT; Color _bannerC;
+        float _timeLeft, _phaseTime, _phaseTimeTotal, _slide, _speed, _shake, _camY, _camDist, _whiteout;
+        int _floors, _perfects, _streak, _score, _bonus, _round, _cloudsPassed, _endReason;
+        bool _axisX, _summit, _named;
+        Vector2 _topCenter, _topSize;
+        string _banner, _bannerSub; float _bannerT; Color _bannerC;
+        string _title = "";
 
         Camera _cam;
-        Transform _root;
-        readonly List<Block> _tower = new List<Block>();
+        Transform _root, _skyQuad;
+        Kit _kit;
+        readonly List<FloorRec> _recs = new List<FloorRec>();
         readonly List<Block> _debris = new List<Block>();
-        readonly List<GameObject> _clouds = new List<GameObject>();
+        readonly List<SkyTower> _skyline = new List<SkyTower>();
+        bool _skylineHasBots;
         Block _moving;
-        Material _mat;
-        MaterialPropertyBlock _mpb;
+        Transform _crown; float _crownH, _crownT;
         System.Random _rng = new System.Random();
+        float _skyT, _skyTarget;
+        Vector3 _titleLook; float _titleDist, _titleSpan;
 
         Leaderboard _board;
-        ScoreEntry _last;
+        ScoreEntry _last, _justBuilt;
         int _lastRank;
         readonly char[] _initials = { 'A', 'A', 'A' };
         int _initialSlot;
-        bool _saved, _overButton;
+        bool _overButton;
 
         bool _auto;
-        float _botSigma = 0.15f, _botErr;
-        float _prevDiff;
+        float _botSigma = 0.15f, _botErr, _prevDiff;
         int _autoRounds, _autoSpeed = 1;
-        string _shotPath; float _shotAt = -1; bool _shotDone;
         float _dt, _quitHold;
-
-        GUIStyle _huge, _big, _mid, _small, _center;
 
         void Awake()
         {
             Application.targetFrameRate = 120;
             _board = new Leaderboard(Args.BoardPath);
+            _every = Mathf.Clamp(Args.I("-every", _every), 2, 20);
             _auto = Args.Has("-autoplay");
             if (_auto)
             {
-                _autoRounds = int.Parse(Args.Get("-autoplay", "3"));
-                _botSigma = float.Parse(Args.Get("-sigma", "0.15"), System.Globalization.CultureInfo.InvariantCulture);
-                _autoSpeed = Mathf.Max(1, int.Parse(Args.Get("-speed", "1")));
-                _shotPath = Args.Get("-shot", null);
-                _shotAt = float.Parse(Args.Get("-shotat", "20"), System.Globalization.CultureInfo.InvariantCulture);
-                if (_shotPath != null) _autoSpeed = 1;
-                _rng = new System.Random(int.Parse(Args.Get("-seed", "1")));
-                Debug.Log($"[AUTO] rounds={_autoRounds} sigma={_botSigma} speed={_autoSpeed}");
+                _autoRounds = Args.I("-autoplay", 3);
+                _botSigma = Args.F("-sigma", 0.15f);
+                _autoSpeed = Mathf.Max(1, Args.I("-speed", 1));
+                _shotsDir = Args.Get("-shots", null);
+                if (_shotsDir != null) { System.IO.Directory.CreateDirectory(_shotsDir); _autoSpeed = 1; }
+                _rng = new System.Random(Args.I("-seed", 1));
+                Debug.Log($"[AUTO] rounds={_autoRounds} sigma={_botSigma} every={_every} speed={_autoSpeed}");
             }
             Sfx.Init(gameObject, !_auto);
-            _mat = Resources.Load<Material>("SkylineLit");
-            _mpb = new MaterialPropertyBlock();
+            _kit = new Kit(Resources.Load<Material>("NinthLit"), Resources.Load<Material>("NinthSky"));
 
-            _root = new GameObject("World").transform;
-            _root.SetParent(transform, false);
             _cam = new GameObject("Camera").AddComponent<Camera>();
             _cam.transform.SetParent(transform, false);
             _cam.clearFlags = CameraClearFlags.SolidColor;
+            _cam.backgroundColor = Pal.Bg;
             _cam.fieldOfView = 40f;
+            _cam.nearClipPlane = 0.3f;
+            _cam.farClipPlane = 400f;
+            // sky: a camera-facing quad at the far plane showing a slice of the altitude gradient
+            var sky = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            Destroy(sky.GetComponent<Collider>());
+            sky.name = "Sky";
+            _skyQuad = sky.transform;
+            _skyQuad.SetParent(_cam.transform, false);
+            var smr = sky.GetComponent<MeshRenderer>();
+            smr.sharedMaterial = _kit.Sky;
+            smr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+
             var sun = new GameObject("Sun").AddComponent<Light>();
             sun.transform.SetParent(transform, false);
             sun.type = LightType.Directional;
-            sun.intensity = 1.05f;
-            sun.transform.rotation = Quaternion.Euler(50, -30, 0);
+            sun.intensity = 1.0f;
+            sun.color = new Color(1f, 0.96f, 0.9f);
+            sun.transform.rotation = Quaternion.Euler(42, -35, 0);
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.5f, 0.52f, 0.6f);
+            RenderSettings.ambientLight = new Color(0.46f, 0.48f, 0.56f);
             ToTitle();
         }
 
-        // ------------------------------------------------------------ objects
+        // ------------------------------------------------------------ world
 
-        Block MakeBlock(string name)
+        void NewRoot()
         {
-            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            go.name = name;
-            Destroy(go.GetComponent<Collider>());
-            go.transform.SetParent(_root, false);
-            var r = go.GetComponent<Renderer>();
-            if (_mat != null) r.sharedMaterial = _mat;
-            r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            return new Block { Go = go, Tr = go.transform, R = r };
+            if (_root != null) Destroy(_root.gameObject);
+            _kit.FreeAll();
+            _root = new GameObject("World").transform;
+            _root.SetParent(transform, false);
+            _debris.Clear(); _moving = null; _crown = null; _skyline.Clear();
         }
 
-        void Paint(Renderer r, Color c)
+        void Ground(float size)
         {
-            _mpb.SetColor("_Color", c);
-            r.SetPropertyBlock(_mpb);
+            // large enough that its edge is beyond the far plane from every camera position
+            _kit.Box(_root, new Vector3(0, -Kit.PodiumH - 0.05f, 0), new Vector3(size, 0.1f, size), _kit.Ground, _kit.Ground, 0, "ground");
         }
 
-        static Color FloorColor(int i) => Color.HSVToRGB(Mathf.Repeat(0.55f + i * 0.023f, 1f), 0.45f, 0.95f);
-
-        static Color SkyColor(float floors)
+        /// Low-rise city blocks around the plaza, keeping the camera's line of sight clear.
+        void City(System.Random r)
         {
-            // day sky -> high blue -> dusk violet -> space
-            float k = floors / CloudEvery;
-            Color a = new Color(0.55f, 0.78f, 0.98f), b = new Color(0.25f, 0.45f, 0.85f),
-                  c = new Color(0.25f, 0.18f, 0.45f), d = new Color(0.03f, 0.03f, 0.09f);
-            if (k < 2) return Color.Lerp(a, b, k / 2f);
-            if (k < 4) return Color.Lerp(b, c, (k - 2) / 2f);
-            return Color.Lerp(c, d, Mathf.Clamp01((k - 4) / 2f));
-        }
-
-        void Clear()
-        {
-            foreach (var b in _tower) Destroy(b.Go);
-            foreach (var b in _debris) Destroy(b.Go);
-            foreach (var c in _clouds) Destroy(c);
-            if (_moving != null) Destroy(_moving.Go);
-            _tower.Clear(); _debris.Clear(); _clouds.Clear(); _moving = null;
-        }
-
-        void BuildBase()
-        {
-            var b = MakeBlock("Base");
-            b.Tr.localScale = new Vector3(StartSize, FloorH * 8, StartSize);
-            b.Tr.localPosition = new Vector3(0, -FloorH * 4, 0);
-            Paint(b.R, new Color(0.3f, 0.36f, 0.45f));
-            _tower.Add(b);
-            for (int layer = 1; layer <= 8; layer++) BuildCloudLayer(layer);
-        }
-
-        void BuildCloudLayer(int layer)
-        {
-            float y = layer * CloudEvery * FloorH - FloorH * 0.5f;
-            for (int i = 0; i < 12; i++)
+            for (int i = 0; i < 46; i++)
             {
-                float a = i / 12f * Mathf.PI * 2f + layer * 0.7f;
-                // keep the camera's side clear so clouds never hide the tower
-                if (Mathf.Abs(Mathf.DeltaAngle(a * Mathf.Rad2Deg, -45f)) < 75f) continue;
-                float r = 6f + (float)_rng.NextDouble() * 4f;
-                var go = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-                Destroy(go.GetComponent<Collider>());
-                go.transform.SetParent(_root, false);
-                go.transform.localPosition = new Vector3(Mathf.Cos(a) * r, y + (float)_rng.NextDouble() * 0.4f, Mathf.Sin(a) * r);
-                float s = 1.8f + (float)_rng.NextDouble() * 1.6f;
-                go.transform.localScale = new Vector3(s * 1.6f, s * 0.35f, s);
-                var rr = go.GetComponent<Renderer>();
-                if (_mat != null) rr.sharedMaterial = _mat;
-                rr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                Paint(rr, layer >= 5 ? new Color(0.75f, 0.75f, 0.9f) : Color.white);
-                _clouds.Add(go);
+                float a = (float)(r.NextDouble() * Math.PI * 2), d = 7.5f + (float)r.NextDouble() * 18f;
+                if (Mathf.Abs(Mathf.DeltaAngle(a * Mathf.Rad2Deg, -45f)) < 40f && d < 16f) continue;
+                float w = 1.6f + (float)r.NextDouble() * 2.2f, h = 1.5f + (float)(r.NextDouble() * r.NextDouble()) * 9f;
+                var mat = r.NextDouble() < 0.5 ? _kit.Stone : _kit.Glass;
+                var mr = _kit.Box(_root, new Vector3(Mathf.Cos(a) * d, -Kit.PodiumH + h / 2f, Mathf.Sin(a) * d), new Vector3(w, h, w * (0.8f + 0.4f * (float)r.NextDouble())), mat, _kit.Roof, (float)r.NextDouble() * 3f, "city");
+                _kit.Tint(mr, new Color(0.62f, 0.64f, 0.72f));
             }
         }
+
+        /// Nine cloud layers around the tower; the camera's side stays clear so clouds never hide the tower.
+        void PlayClouds(System.Random r)
+        {
+            for (int layer = 1; layer <= Layers; layer++)
+            {
+                float y = layer * _every * FloorH - FloorH * 0.5f;
+                var mat = layer == Layers ? _kit.CloudGold : _kit.Cloud;
+                for (int i = 0; i < 10; i++)
+                {
+                    float a = i / 10f * Mathf.PI * 2f + layer * 0.7f;
+                    if (Mathf.Abs(Mathf.DeltaAngle(a * Mathf.Rad2Deg, -45f)) < 100f) continue;
+                    float d = 6.5f + (float)r.NextDouble() * 6f;
+                    _kit.CloudAt(_root, new Vector3(Mathf.Cos(a) * d, y - 0.3f + (float)r.NextDouble() * 0.4f, Mathf.Sin(a) * d), 1.4f + (float)r.NextDouble() * 1.1f, mat, r);
+                }
+            }
+        }
+
+        // ------------------------------------------------------------ phases
+
+        void ToTitle()
+        {
+            NewRoot();
+            Phase = Phase.Title;
+            _phaseTime = 0;
+            BuildSkyline();
+        }
+
+        /// Today's best towers side by side (the newest one always included), tallest in the middle.
+        void BuildSkyline()
+        {
+            var top = _board.Top(Leaderboard.Today, SkylineMax);
+            if (_justBuilt != null && top.Find(e => e.time == _justBuilt.time && e.day == _justBuilt.day) == null)
+            {
+                if (top.Count >= SkylineMax) top.RemoveAt(top.Count - 1);
+                top.Add(_justBuilt);
+            }
+            _skylineHasBots = top.Exists(e => e.name == "BOT");
+            var r = new System.Random(9);
+            float spacing = 7.6f, hmax = 8f;
+            int n = top.Count;
+            var order = new List<int>();
+            for (int i = 0; i < n; i++) order.Add(i);
+            // rank 0 in the centre, then alternate right/left
+            var slots = new int[n];
+            for (int i = 0; i < n; i++) slots[i] = i == 0 ? 0 : (i % 2 == 1 ? (i + 1) / 2 : -(i / 2));
+            for (int i = 0; i < n; i++)
+            {
+                var e = top[i];
+                var at = new Vector3(slots[i] * spacing, 0, (i % 3) * 1.2f);
+                var floors = TowerCode.Decode(e.tower);
+                float h = _kit.BuildTower(_root, at, floors, _every, e.clouds, e.summit);
+                var last = floors.Count > 0 ? floors[floors.Count - 1] : new FloorRec();
+                if (e == _justBuilt || (_justBuilt != null && e.time == _justBuilt.time && e.day == _justBuilt.day)) _justBuilt = e;
+                _skyline.Add(new SkyTower { Entry = e, Top = at + new Vector3(last.cx, h, last.cz) });
+                hmax = Mathf.Max(hmax, h);
+            }
+            if (n == 0) _kit.Podium(_root, Vector3.zero, StartSize);
+            int minS = 0, maxS = 0;
+            foreach (var s in slots) { minS = Mathf.Min(minS, s); maxS = Mathf.Max(maxS, s); }
+            float width = (maxS - minS) * spacing + 8f;
+            Ground(700f);
+            // cloud bands across the whole skyline, behind and a few in front
+            for (int layer = 1; layer <= Layers; layer++)
+            {
+                float y = layer * _every * FloorH - FloorH * 0.5f;
+                var mat = layer == Layers ? _kit.CloudGold : _kit.Cloud;
+                for (float x = minS * spacing - 22f; x < maxS * spacing + 22f; x += 7f + (float)r.NextDouble() * 5f)
+                    _kit.CloudAt(_root, new Vector3(x, y + (float)r.NextDouble() * 0.5f, 7f + (float)r.NextDouble() * 10f), 1.8f + (float)r.NextDouble() * 1.4f, mat, r);
+            }
+            _titleLook = new Vector3((minS + maxS) * spacing / 2f + width * 0.06f, hmax * 0.66f, 0);
+            _titleSpan = (maxS - minS) * spacing * 0.06f;
+            _titleDist = Mathf.Max(hmax * 2.0f + 10f, width * 1.05f + 8f, 26f);
+            _skyTarget = 0.5f;
+        }
+
+        void StartRound()
+        {
+            NewRoot();
+            Phase = Phase.Playing;
+            _phaseTime = 0; _phaseTimeTotal = 0;
+            _round++;
+            _timeLeft = StartTime;
+            _floors = 0; _perfects = 0; _streak = 0; _score = 0; _bonus = 0; _cloudsPassed = 0; _summit = false; _endReason = 0;
+            _topCenter = Vector2.zero; _topSize = new Vector2(StartSize, StartSize);
+            _axisX = false;
+            _named = false; _initialSlot = 0; _initials[0] = _initials[1] = _initials[2] = 'A';
+            _banner = null; _whiteout = 0; _recs.Clear(); _justBuilt = null;
+            var r = new System.Random(_round * 31 + 7);
+            Ground(700f);
+            City(r);
+            _kit.Podium(_root, Vector3.zero, StartSize);
+            PlayClouds(r);
+            _camY = 1.2f; _camDist = 12f; _skyT = 0;
+            NextMover();
+        }
+
+        void EndRound(int reason)
+        {
+            _endReason = reason;
+            if (_moving != null) { Fling(_moving, Vector3.zero); _moving = null; }
+            Phase = Phase.End;
+            _phaseTime = 0;
+            _score = _floors * 10 + _perfects * 5 + _cloudsPassed * CloudBonus + _bonus;
+            _title = BuildingName();
+            // the crown rises out of the top floor
+            var size = _topSize;
+            _crown = _kit.Crown(_root, new Vector3(_topCenter.x, TopY, _topCenter.y), size, _cloudsPassed, _summit, out _crownH);
+            _crown.localPosition += Vector3.down * (_crownH + 0.1f);
+            _crownT = 0;
+            // save right away so a walk-away still adds the tower to the skyline; initials only rename it
+            _last = new ScoreEntry
+            {
+                name = "???", score = _score, floors = _floors, clouds = _cloudsPassed, summit = _summit, title = _title,
+                tower = TowerCode.Encode(_recs), day = Leaderboard.Today, time = DateTime.Now.ToString("HH:mm:ss.fff"),
+            };
+            _lastRank = _board.Add(_last);
+            _justBuilt = _last;
+            Sfx.Play(reason == 2 ? Sfx.Win : Sfx.Lose, 0.8f);
+            if (_auto)
+                Debug.Log($"[ROUND] {_round} sigma={_botSigma} every={_every} reason={reason} summit={_summit} floors={_floors} perfects={_perfects} clouds={_cloudsPassed} " +
+                          $"t={_phaseTimeTotal:F1} score={_score} name=\"{_title}\" meshes={_kit.MeshCount} objs={FindObjectsByType<Transform>().Length} mem={GC.GetTotalMemory(false) / 1024}KB");
+        }
+
+        void Sign(string name)
+        {
+            if (_named) return;
+            _named = true;
+            _board.Rename(_last, name);
+            _phaseTime = Mathf.Max(_phaseTime, 1.2f);
+            _signedAt = _phaseTime;
+        }
+        float _signedAt;
+
+        /// A name for the finished building, from its shape and how it was built.
+        string BuildingName()
+        {
+            if (_floors == 0) return "THE EMPTY LOT";
+            float lean = 0, minSide = 0;
+            foreach (var f in _recs) { lean = Mathf.Max(lean, new Vector2(f.cx, f.cz).magnitude); minSide += Mathf.Min(f.sx, f.sz); }
+            minSide /= _recs.Count;
+            float perfectShare = _perfects / (float)_floors;
+            if (_summit && perfectShare > 0.6f) return "THE GOLDEN SPIRE";
+            if (_summit) return "THE CLOUDBREAKER";
+            if (_floors < 8) return _endReason == 1 ? "THE SHORT STORY" : "THE BUNGALOW";
+            if (lean > 1.6f && minSide < 1.4f) return "THE LEANING NEEDLE";
+            if (lean > 1.6f) return "THE WANDERER";
+            if (minSide < 1.0f) return "THE PENCIL TOWER";
+            if (perfectShare > 0.7f) return "THE STRAIGHT ARROW";
+            if (_cloudsPassed >= 6) return "THE STRATOSCRAPER";
+            if (_cloudsPassed >= 3) return "THE SKY LANCE";
+            if (minSide > 2.4f) return "THE BIG BLOCK";
+            return "THE MIDTOWN";
+        }
+
+        // ------------------------------------------------------------ stacking
 
         float TopY => _floors * FloorH;
 
         void NextMover()
         {
             _axisX = !_axisX;
-            _moving ??= MakeBlock("Moving");
-            _moving.Tr.localScale = new Vector3(_topSize.x, FloorH, _topSize.y);
-            Paint(_moving.R, FloorColor(_floors + 1));
-            _slide = -1f; // start from the far side
-            _speed = Mathf.Min(0.9f + _floors * 0.025f, 1.8f); // swings per second grow with height
+            _slide = -1f;
+            _speed = Mathf.Min(0.9f + _floors * 0.025f, 1.8f);
             _botErr = (float)(NormalSample() * _botSigma);
             _prevDiff = float.NaN;
-            PlaceMover();
+            var mat = _kit.FacadeFor(_floors + 1, _every);
+            var c = MoverPos();
+            var s = new Vector3(_topSize.x, FloorH, _topSize.y);
+            if (_moving == null) _moving = new Block { R = _kit.Box(_root, c, s, mat, _kit.Roof, _floors * 0.37f, "moving") };
+            else
+            {
+                _kit.Rebox(_moving.R, c, s, _floors * 0.37f);
+                _moving.R.sharedMaterials = new[] { mat, _kit.Roof };
+            }
+            _kit.Tint(_moving.R, Color.white);
         }
 
         double NormalSample()
@@ -219,134 +355,13 @@ namespace Skyline
             return Math.Sqrt(-2.0 * Math.Log(u1)) * Math.Sin(2.0 * Math.PI * u2);
         }
 
-        float MoverOffset => Mathf.Sin(_slide * Mathf.PI * 0.5f) * Swing; // eases at the ends
+        float MoverOffset => Mathf.Sin(_slide * Mathf.PI * 0.5f) * Swing;
 
-        void PlaceMover()
+        Vector3 MoverPos()
         {
-            var c = _topCenter;
             float off = MoverOffset;
-            var p = _axisX ? new Vector3(c.x + off, TopY + FloorH * 0.5f, c.y) : new Vector3(c.x, TopY + FloorH * 0.5f, c.y + off);
-            _moving.Tr.localPosition = p;
-        }
-
-        // ------------------------------------------------------------ phases
-
-        void ToTitle()
-        {
-            Clear();
-            Phase = Phase.Title;
-            _phaseTime = 0;
-            _floors = 0; _topCenter = Vector2.zero; _topSize = new Vector2(StartSize, StartSize);
-            BuildBase();
-            _camY = 3f; _camDist = 11f;
-        }
-
-        void StartRound()
-        {
-            Clear();
-            Phase = Phase.Playing;
-            _phaseTime = 0;
-            _round++;
-            _timeLeft = StartTime;
-            _floors = 0; _perfects = 0; _streak = 0; _score = 0; _cloudsPassed = 0; _missed = false;
-            _topCenter = Vector2.zero; _topSize = new Vector2(StartSize, StartSize);
-            _axisX = false;
-            _saved = false; _initialSlot = 0; _initials[0] = _initials[1] = _initials[2] = 'A';
-            _banner = null;
-            BuildBase();
-            NextMover();
-        }
-
-        void EndRound(bool missed)
-        {
-            _missed = missed;
-            Phase = Phase.End;
-            _phaseTime = 0;
-            _score = _floors * 10 + _perfects * 5 + _cloudsPassed * CloudBonus;
-            _lastRank = _board.RankFor(_score);
-            Sfx.Play(Sfx.Lose, 0.8f);
-            if (_auto)
-                Debug.Log($"[ROUND] {_round} sigma={_botSigma} missed={missed} floors={_floors} perfects={_perfects} clouds={_cloudsPassed} " +
-                          $"t={_phaseTimeTotal:F1} score={_score} objs={FindObjectsByType<Transform>(FindObjectsSortMode.None).Length} mem={GC.GetTotalMemory(false) / 1024}KB");
-        }
-
-        float _phaseTimeTotal;
-
-        void SaveScore(string name)
-        {
-            if (_saved) return;
-            _saved = true;
-            _last = new ScoreEntry { name = name, score = _score, kills = _floors, held = _cloudsPassed > 0, day = Leaderboard.Today, time = DateTime.Now.ToString("HH:mm:ss") };
-            _lastRank = _board.Add(_last);
-            _phaseTime = 0;
-        }
-
-        // ------------------------------------------------------------ loop
-
-        void Update()
-        {
-            if (Input.GetKey(KeyCode.Escape)) { _quitHold += Time.unscaledDeltaTime; if (_quitHold > 1.5f) Application.Quit(); }
-            else _quitHold = 0;
-
-            int steps = _auto ? _autoSpeed : 1;
-            for (int s = 0; s < steps; s++)
-            {
-                _dt = _auto ? 1f / 60f : Mathf.Min(Time.deltaTime, 0.05f);
-                Step();
-            }
-            CameraAndSky();
-
-            if (_shotPath != null && !_shotDone &&
-                (_shotAt >= 0 ? Phase == Phase.Playing && _phaseTimeTotal >= _shotAt : Phase == Phase.End && _phaseTime > 0.8f))
-            {
-                _shotDone = true;
-                ScreenCapture.CaptureScreenshot(_shotPath);
-                Debug.Log("[SHOT] " + _shotPath);
-            }
-        }
-
-        bool Pressed() => Input.GetMouseButtonDown(0) || Input.GetKeyDown(KeyCode.Space);
-
-        void Step()
-        {
-            _phaseTime += _dt;
-            StepDebris(_dt);
-            switch (Phase)
-            {
-                case Phase.Title:
-                    if (_auto ? _phaseTime > 0.5f : _phaseTime > 0.4f && Pressed()) { _phaseTimeTotal = 0; StartRound(); }
-                    break;
-                case Phase.Playing:
-                    _phaseTimeTotal += _dt;
-                    StepPlaying();
-                    break;
-                case Phase.End:
-                    StepEnd();
-                    break;
-            }
-        }
-
-        void StepPlaying()
-        {
-            _timeLeft -= _dt;
-            if (_bannerT > 0) _bannerT -= _dt;
-            if (_timeLeft <= 0) { _timeLeft = 0; EndRound(false); return; }
-
-            _slide += _dt * _speed;
-            if (_slide > 1f) { _slide = 1f; _speed = -_speed; }
-            if (_slide < -1f) { _slide = -1f; _speed = -_speed; }
-            PlaceMover();
-
-            bool drop;
-            if (_auto)
-            {
-                // drop when the floor crosses (target + this floor's aiming error)
-                float diff = MoverOffset - _botErr;
-                drop = !float.IsNaN(_prevDiff) && Mathf.Sign(diff) != Mathf.Sign(_prevDiff) && _phaseTime > 0.3f;
-                _prevDiff = diff;
-            }
-            else drop = Pressed() && _phaseTime > 0.15f;
-            if (drop) Drop();
+            var c = _topCenter;
+            return _axisX ? new Vector3(c.x + off, TopY + FloorH * 0.5f, c.y) : new Vector3(c.x, TopY + FloorH * 0.5f, c.y + off);
         }
 
         void Drop()
@@ -356,11 +371,10 @@ namespace Skyline
             float overlap = size - Mathf.Abs(off);
             if (overlap <= 0.02f)
             {
-                // complete miss: the floor tumbles away
                 var miss = _moving; _moving = null;
                 Fling(miss, new Vector3(_axisX ? Mathf.Sign(off) * 2f : 0, 0, _axisX ? 0 : Mathf.Sign(off) * 2f));
                 _shake = 0.35f;
-                EndRound(true);
+                EndRound(1);
                 return;
             }
 
@@ -373,52 +387,60 @@ namespace Skyline
                 if (_streak % GrowEvery == 0)
                 {
                     s = new Vector2(Mathf.Min(StartSize, s.x + 0.35f), Mathf.Min(StartSize, s.y + 0.35f));
-                    Banner("PERFECT x" + _streak + "  - floor grows!", new Color(1f, 0.85f, 0.3f));
+                    Banner("PERFECT ×" + _streak, Pal.Gold, "the floor grows back");
                 }
-                else Banner(_streak > 1 ? "PERFECT x" + _streak : "PERFECT", Color.white);
+                else Banner(_streak > 1 ? "PERFECT ×" + _streak : "PERFECT", Color.white, null);
                 Sfx.Play(Sfx.Fix, 0.8f);
             }
             else
             {
                 _streak = 0;
-                // keep the overlapping part, cut the overhang into a falling piece
-                float sign = Mathf.Sign(off);
-                float cut = Mathf.Abs(off);
-                var piece = MakeBlock("Cut");
-                Paint(piece.R, FloorColor(_floors + 1));
+                float sign = Mathf.Sign(off), cut = Mathf.Abs(off);
+                Vector3 pc, ps;
                 if (_axisX)
                 {
                     c.x += off * 0.5f; s.x = overlap;
-                    piece.Tr.localScale = new Vector3(cut, FloorH, s.y);
-                    piece.Tr.localPosition = new Vector3(c.x + sign * (overlap + cut) * 0.5f, TopY + FloorH * 0.5f, c.y);
+                    ps = new Vector3(cut, FloorH, s.y);
+                    pc = new Vector3(c.x + sign * (overlap + cut) * 0.5f, TopY + FloorH * 0.5f, c.y);
                 }
                 else
                 {
                     c.y += off * 0.5f; s.y = overlap;
-                    piece.Tr.localScale = new Vector3(s.x, FloorH, cut);
-                    piece.Tr.localPosition = new Vector3(c.x, TopY + FloorH * 0.5f, c.y + sign * (overlap + cut) * 0.5f);
+                    ps = new Vector3(s.x, FloorH, cut);
+                    pc = new Vector3(c.x, TopY + FloorH * 0.5f, c.y + sign * (overlap + cut) * 0.5f);
                 }
+                var piece = new Block { R = _kit.Box(_root, pc, ps, _kit.FacadeFor(_floors + 1, _every), _kit.Roof, _floors * 0.37f, "cut") };
                 Fling(piece, _axisX ? new Vector3(sign * 1.5f, 0, 0) : new Vector3(0, 0, sign * 1.5f));
                 Sfx.Play(Sfx.Hit, 0.7f);
             }
 
             _topCenter = c; _topSize = s;
-            placed.Tr.localScale = new Vector3(s.x, FloorH, s.y);
-            placed.Tr.localPosition = new Vector3(c.x, TopY + FloorH * 0.5f, c.y);
-            placed.Go.name = "Floor" + (_floors + 1);
-            _tower.Add(placed);
+            _kit.Rebox(placed.R, new Vector3(c.x, TopY + FloorH * 0.5f, c.y), new Vector3(s.x, FloorH, s.y), _floors * 0.37f);
+            placed.R.gameObject.name = "floor" + (_floors + 1);
+            if (!perfect) _kit.Tint(placed.R, new Color(0.8f, 0.8f, 0.84f));
+            _recs.Add(new FloorRec { cx = c.x, cz = c.y, sx = s.x, sz = s.y, perfect = perfect });
             _floors++;
 
-            if (_floors % CloudEvery == 0)
+            if (_floors % _every == 0 && _cloudsPassed < Layers)
             {
                 _cloudsPassed++;
-                Banner($"CLOUD LAYER {_cloudsPassed}!  +{CloudBonus}", new Color(0.6f, 0.95f, 1f));
+                _kit.Cornice(_root, _recs[_recs.Count - 1], TopY);
+                _whiteout = 1f;
+                if (_cloudsPassed >= Layers)
+                {
+                    _summit = true;
+                    _bonus = Mathf.CeilToInt(_timeLeft) * 10;
+                    Banner("ABOVE THE NINTH CLOUD", Pal.Gold, $"+{_bonus} time bonus");
+                    EndRound(2);
+                    return;
+                }
+                Banner($"CLOUD {_cloudsPassed}", new Color(0.85f, 0.93f, 1f), $"+{CloudBonus}  ·  gold band added");
                 Sfx.Play(Sfx.Win, 0.7f);
             }
             NextMover();
         }
 
-        void Banner(string text, Color c) { _banner = text; _bannerT = 1.1f; _bannerC = c; }
+        void Banner(string text, Color c, string sub) { _banner = text; _bannerSub = sub; _bannerT = 1.1f; _bannerC = c; }
 
         void Fling(Block b, Vector3 vel)
         {
@@ -438,174 +460,204 @@ namespace Skyline
                 d.Tr.localPosition += d.Vel * dt;
                 d.Tr.Rotate(d.Spin * dt, Space.World);
                 d.Life -= dt;
-                if (d.Life <= 0) { Destroy(d.Go); _debris.RemoveAt(i); }
+                if (d.Life <= 0)
+                {
+                    _kit.FreeMesh(d.R.GetComponent<MeshFilter>().sharedMesh);
+                    Destroy(d.R.gameObject);
+                    _debris.RemoveAt(i);
+                }
             }
+        }
+
+        // ------------------------------------------------------------ loop
+
+        void Update()
+        {
+            if (Input.GetKey(KeyCode.Escape)) { _quitHold += Time.unscaledDeltaTime; if (_quitHold > 1.5f) Application.Quit(); }
+            else _quitHold = 0;
+
+            int steps = _auto ? _autoSpeed : 1;
+            for (int s = 0; s < steps; s++)
+            {
+                _dt = _auto ? 1f / 60f : Mathf.Min(Time.deltaTime, 0.05f);
+                Step();
+            }
+            CameraAndSky(_auto ? _dt * steps : Time.deltaTime);
+            ShotsCheck();
+        }
+
+        bool Pressed() => Input.GetMouseButtonDown(0) || Input.GetKeyDown(KeyCode.Space);
+
+        void Step()
+        {
+            _phaseTime += _dt;
+            StepDebris(_dt);
+            if (_whiteout > 0) _whiteout = Mathf.Max(0, _whiteout - _dt * 3.5f);
+            if (_bannerT > 0) _bannerT -= _dt;
+            switch (Phase)
+            {
+                case Phase.Title:
+                    if (_auto ? _phaseTime > (_shotsDir != null ? 2.5f : 0.3f) : _phaseTime > 0.4f && Pressed()) StartRound();
+                    break;
+                case Phase.Playing:
+                    _phaseTimeTotal += _dt;
+                    StepPlaying();
+                    break;
+                case Phase.End:
+                    StepEnd();
+                    break;
+            }
+        }
+
+        void StepPlaying()
+        {
+            _timeLeft -= _dt;
+            if (_timeLeft <= 0) { _timeLeft = 0; EndRound(0); return; }
+
+            _slide += _dt * _speed;
+            if (_slide > 1f) { _slide = 1f; _speed = -_speed; }
+            if (_slide < -1f) { _slide = -1f; _speed = -_speed; }
+            _moving.Tr.localPosition = MoverPos();
+
+            bool drop;
+            if (_auto)
+            {
+                // drop when the floor crosses (target + this floor's aiming error)
+                float diff = MoverOffset - _botErr;
+                drop = !float.IsNaN(_prevDiff) && Mathf.Sign(diff) != Mathf.Sign(_prevDiff) && _phaseTime > 0.3f;
+                _prevDiff = diff;
+            }
+            else drop = Pressed() && _phaseTime > 0.15f;
+            if (drop) Drop();
         }
 
         void StepEnd()
         {
+            if (_crown != null && _crownT < 1f)
+            {
+                _crownT = Mathf.Min(1f, _crownT + _dt / 1.1f);
+                float k = 1f - Mathf.Pow(1f - Mathf.Clamp01((_crownT - 0.25f) / 0.75f), 3f);
+                var p = _crown.localPosition;
+                _crown.localPosition = new Vector3(p.x, TopY - (_crownH + 0.1f) * (1f - k), p.z);
+            }
             if (_auto)
             {
-                if (_phaseTime > (_shotPath != null ? 2f : 0.5f))
+                bool shots = _shotsDir != null;
+                if (!_named && _phaseTime > (shots ? 3.5f : 0.3f)) Sign("BOT");
+                if (_named && _phaseTime - _signedAt > (shots ? 1.5f : 0f))
                 {
-                    if (!_saved) SaveScore("BOT");
                     if (_round >= _autoRounds) { Debug.Log("[AUTO] done"); Application.Quit(); return; }
                     ToTitle();
                 }
                 return;
             }
-            if (!_saved)
+            if (!_named)
             {
                 foreach (char ch in Input.inputString)
                 {
                     char c = char.ToUpperInvariant(ch);
                     if (c >= 'A' && c <= 'Z' && _initialSlot < 3) _initials[_initialSlot++] = c;
                     else if (ch == '\b' && _initialSlot > 0) _initialSlot--;
-                    else if (ch == '\n' || ch == '\r') SaveScore(new string(_initials));
+                    else if (ch == '\n' || ch == '\r') Sign(new string(_initials));
                 }
-                if (_phaseTime > 30f) SaveScore(new string(_initials));
+                if (_phaseTime > 30f) ToTitle(); // walked away: the tower is already saved as "???"
             }
-            else if (_phaseTime > 7f || (_phaseTime > 1.5f && Input.GetMouseButtonDown(0) && !_overButton)) ToTitle();
+            else if (_phaseTime - _signedAt > 4f || (_phaseTime - _signedAt > 0.8f && Input.GetMouseButtonDown(0) && !_overButton)) ToTitle();
         }
 
-        // ------------------------------------------------------------ camera
+        // ------------------------------------------------------------ camera and sky
 
-        void CameraAndSky()
+        void CameraAndSky(float dt)
         {
-            float dt = Time.deltaTime;
-            float targetY, dist;
-            if (Phase == Phase.End && _phaseTime > 0.6f)
+            Vector3 look, pos;
+            var dir = new Vector3(1f, 0.62f, -1f).normalized;
+            if (Phase == Phase.Title)
             {
-                // pull back to show the whole tower
-                targetY = TopY * 0.5f + 1f;
-                dist = Mathf.Max(11f, TopY * 1.25f + 6f);
+                float t = Time.time * 0.07f;
+                look = _titleLook + new Vector3(Mathf.Sin(t) * _titleSpan, 0, 0);
+                var tdir = new Vector3(0.28f, 0.22f, -1f).normalized;
+                pos = look + tdir * _titleDist;
+                _skyTarget = 0.5f;
             }
-            else { targetY = TopY + 1.2f; dist = 11f; }
-            _camY = Mathf.Lerp(_camY, targetY, 1f - Mathf.Exp(-dt * 4f));
-            _camDist = Mathf.Lerp(_camDist, dist, 1f - Mathf.Exp(-dt * 2.5f));
-            var dir = new Vector3(1f, 0.75f, -1f).normalized;
-            var look = new Vector3(0, _camY, 0);
-            var pos = look + dir * _camDist;
+            else
+            {
+                float targetY, dist;
+                if (Phase == Phase.End && _phaseTime > 0.5f)
+                {
+                    float h = TopY + _crownH + Kit.PodiumH;
+                    targetY = h * 0.5f - Kit.PodiumH;
+                    dist = Mathf.Max(14f, h * 1.35f + 4f);
+                }
+                else { targetY = TopY + 1.2f; dist = 12f; }
+                _camY = Mathf.Lerp(_camY, targetY, 1f - Mathf.Exp(-dt * 4f));
+                _camDist = Mathf.Lerp(_camDist, dist, 1f - Mathf.Exp(-dt * 2.5f));
+                look = new Vector3(0, _camY, 0);
+                pos = look + dir * _camDist;
+                _skyTarget = Mathf.Clamp01(TopY / (SummitFloor * FloorH)) * 0.95f;
+                if (Phase == Phase.End) _skyTarget = Mathf.Min(_skyTarget, 0.6f);
+            }
             _shake -= dt;
             if (_shake > 0) pos += UnityEngine.Random.insideUnitSphere * 0.2f;
             _cam.transform.position = pos;
             _cam.transform.LookAt(look);
-            _cam.backgroundColor = SkyColor(_floors);
-        }
 
-        // ------------------------------------------------------------ UI
-
-        void Styles()
-        {
-            int h = Screen.height;
-            if (_big != null && _big.fontSize == Mathf.RoundToInt(h * 0.06f)) return;
-            _huge = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(h * 0.11f), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-            _big = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(h * 0.06f), fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
-            _mid = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(h * 0.035f), alignment = TextAnchor.MiddleCenter };
-            _small = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(h * 0.026f), alignment = TextAnchor.MiddleLeft };
-            _center = new GUIStyle(_small) { alignment = TextAnchor.MiddleCenter };
-        }
-
-        void Shadow(Rect r, string text, GUIStyle st, Color c)
-        {
-            st.normal.textColor = new Color(0, 0, 0, 0.55f);
-            GUI.Label(new Rect(r.x + 3, r.y + 3, r.width, r.height), text, st);
-            st.normal.textColor = c;
-            GUI.Label(r, text, st);
-        }
-
-        void Dim(float a)
-        {
-            var old = GUI.color;
-            GUI.color = new Color(0, 0, 0, a);
-            GUI.DrawTexture(new Rect(0, 0, Screen.width, Screen.height), Texture2D.whiteTexture);
-            GUI.color = old;
-        }
-
-        static string Zone(int floors)
-        {
-            int k = floors / CloudEvery;
-            string[] z = { "Rooftops", "Low clouds", "High clouds", "Jet stream", "Stratosphere", "Edge of space", "Orbit", "Beyond", "Beyond" };
-            return z[Mathf.Min(k, z.Length - 1)];
-        }
-
-        void OnGUI()
-        {
-            Styles();
-            float W = Screen.width, H = Screen.height;
-            _overButton = false;
-            if (Phase == Phase.Title)
-            {
-                Dim(0.25f);
-                Shadow(new Rect(0, H * 0.06f, W, H * 0.14f), "SKYLINE", _huge, Color.white);
-                Shadow(new Rect(0, H * 0.19f, W, H * 0.06f), "60 seconds. How high can you build?", _mid, Color.white);
-                float blink = Mathf.Repeat(Time.time, 1.1f) < 0.75f ? 1f : 0.25f;
-                Shadow(new Rect(0, H * 0.27f, W, H * 0.08f), "CLICK TO START", _big, new Color(1, 1, 1, blink));
-                float x = W * 0.08f, y = H * 0.42f, lh = H * 0.045f;
-                Shadow(new Rect(x, y, W * 0.4f, lh), "HOW TO PLAY", _small, new Color(1f, 0.9f, 0.4f));
-                string[] how = { "CLICK / SPACE - drop the floor", "Overhang is cut off", "Perfect drops keep the size", "3 perfect in a row: floor grows", "Break through clouds for bonus", "Miss completely and it is over" };
-                for (int i = 0; i < how.Length; i++) Shadow(new Rect(x, y + lh * (i + 1), W * 0.42f, lh), how[i], _small, Color.white);
-                float bx = W * 0.58f;
-                Shadow(new Rect(bx, y, W * 0.4f, lh), "TODAY'S TOP 10", _small, new Color(1f, 0.9f, 0.4f));
-                var top = _board.Top(Leaderboard.Today, 10);
-                if (top.Count == 0) Shadow(new Rect(bx, y + lh, W * 0.4f, lh), "No towers yet - be the first!", _small, Color.white);
-                for (int i = 0; i < top.Count; i++)
-                    Shadow(new Rect(bx, y + lh * (i + 1), W * 0.4f, lh), $"{i + 1,2}.  {top[i].name}   {top[i].kills * (int)MetersPerFloor,4} m   {top[i].score,5}", _small, Color.white);
-            }
-            else if (Phase == Phase.Playing)
-            {
-                Shadow(new Rect(0, H * 0.01f, W, H * 0.08f), _timeLeft.ToString("0.0"), _big, _timeLeft < 8f ? new Color(1f, 0.4f, 0.4f) : Color.white);
-                Shadow(new Rect(W * 0.03f, H * 0.02f, W * 0.4f, H * 0.06f), $"{_floors * MetersPerFloor:0} m", _big, Color.white);
-                Shadow(new Rect(W * 0.03f, H * 0.09f, W * 0.4f, H * 0.04f), Zone(_floors), _small, Color.white);
-                float toCloud = (CloudEvery - _floors % CloudEvery);
-                Shadow(new Rect(W * 0.03f, H * 0.13f, W * 0.4f, H * 0.04f), $"next cloud layer in {toCloud:0} floors", _small, new Color(1, 1, 1, 0.75f));
-                if (_banner != null && _bannerT > 0) Shadow(new Rect(0, H * 0.18f, W, H * 0.08f), _banner, _big, _bannerC);
-                if (_phaseTime < 3f) Shadow(new Rect(0, H * 0.85f, W, H * 0.06f), "Click to drop the floor!", _mid, Color.white);
-            }
-            else EndGui(W, H);
-        }
-
-        void EndGui(float W, float H)
-        {
-            Dim(0.35f);
-            Shadow(new Rect(0, H * 0.04f, W, H * 0.12f), $"{_floors * MetersPerFloor:0} m", _huge, Color.white);
-            Shadow(new Rect(0, H * 0.16f, W, H * 0.05f), $"{Zone(_floors)}  -  {_floors} floors, {_perfects} perfect", _mid, Color.white);
-            Shadow(new Rect(0, H * 0.22f, W, H * 0.05f), (_missed ? "The floor slipped off!" : "Time's up!") + $"   score {_score}   #{_lastRank} today", _mid, new Color(1f, 0.9f, 0.4f));
-            if (!_saved)
-            {
-                float bw = H * 0.1f, gap = H * 0.03f, x0 = W / 2 - (bw * 3 + gap * 2) / 2, y = H * 0.36f;
-                Shadow(new Rect(0, H * 0.29f, W, H * 0.05f), "ENTER YOUR INITIALS", _mid, Color.white);
-                var btn = new GUIStyle(GUI.skin.button) { fontSize = Mathf.RoundToInt(H * 0.05f), fontStyle = FontStyle.Bold };
-                for (int i = 0; i < 3; i++)
-                {
-                    float x = x0 + i * (bw + gap);
-                    if (Btn(new Rect(x, y, bw, bw * 0.6f), "+", btn)) { _initials[i] = Next(_initials[i], 1); _initialSlot = i + 1; }
-                    Shadow(new Rect(x, y + bw * 0.6f, bw, bw), _initials[i].ToString(), _big, i == Mathf.Min(_initialSlot, 2) ? new Color(1f, 0.9f, 0.4f) : Color.white);
-                    if (Btn(new Rect(x, y + bw * 1.6f, bw, bw * 0.6f), "-", btn)) { _initials[i] = Next(_initials[i], -1); _initialSlot = i + 1; }
-                }
-                if (Btn(new Rect(W / 2 - H * 0.15f, y + bw * 2.4f, H * 0.3f, H * 0.08f), "SAVE", btn)) SaveScore(new string(_initials));
-                Shadow(new Rect(0, H * 0.94f, W, H * 0.05f), "(or type 3 letters + Enter)", _center, new Color(1, 1, 1, 0.7f));
-            }
-            else
-            {
-                Shadow(new Rect(0, H * 0.30f, W, H * 0.05f), "TODAY'S TOP 10", _mid, new Color(1f, 0.9f, 0.4f));
-                var top = _board.Top(Leaderboard.Today, 10);
-                float lh = H * 0.045f;
-                for (int i = 0; i < top.Count; i++)
-                {
-                    bool me = top[i].time == _last.time && top[i].name == _last.name && top[i].score == _last.score;
-                    Shadow(new Rect(0, H * 0.36f + lh * i, W, lh), $"{i + 1,2}.  {top[i].name}   {top[i].kills * (int)MetersPerFloor,4} m   {top[i].score,5}", _center, me ? new Color(1f, 0.9f, 0.4f) : Color.white);
-                }
-                Shadow(new Rect(0, H * 0.95f, W, H * 0.04f), "click to continue", _center, new Color(1, 1, 1, 0.7f));
-            }
-        }
-
-        bool Btn(Rect r, string label, GUIStyle st)
-        {
-            if (r.Contains(Event.current.mousePosition)) _overButton = true;
-            return GUI.Button(r, label, st);
+            _skyT = Mathf.Lerp(_skyT, _skyTarget, 1f - Mathf.Exp(-dt * 2f));
+            float d = _cam.farClipPlane * 0.9f;
+            float hgt = 2f * d * Mathf.Tan(_cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+            _skyQuad.localPosition = new Vector3(0, 0, d);
+            _skyQuad.localRotation = Quaternion.identity;
+            _skyQuad.localScale = new Vector3(hgt * _cam.aspect * 1.05f, hgt * 1.05f, 1f);
+            _kit.Sky.mainTextureScale = new Vector2(1f, Kit.SkyWindow);
+            _kit.Sky.mainTextureOffset = new Vector2(0f, _skyT * (1f - Kit.SkyWindow));
         }
 
         static char Next(char c, int d) => (char)('A' + (c - 'A' + d + 26) % 26);
+
+        // ------------------------------------------------------------ windowless screenshots (-shots <dir>)
+
+        string _shotsDir, _capName; RenderTexture _capRt; bool _capArmed;
+        readonly HashSet<string> _shotsTaken = new HashSet<string>();
+
+        /// Picks a moment to capture; the camera renders into an off-screen texture and OnGUI draws on top of it.
+        void ShotsCheck()
+        {
+            if (_shotsDir == null) return;
+            if (_capName != null) return;
+            string want = null;
+            switch (Phase)
+            {
+                case Phase.Title: if (_phaseTime > 2.0f) want = "title" + _round; break;
+                case Phase.Playing:
+                    if (_phaseTime > 2.0f && _phaseTime < 3f) want = "play-start";
+                    else if (_cloudsPassed == 1 && _whiteout > 0.55f) want = "play-cloud1";
+                    else if (_cloudsPassed == 4 && _bannerT > 0.6f) want = "play-cloud4";
+                    else if (_cloudsPassed >= 7 && _bannerT < 0.2f && _bannerT > -1f) want = "play-high";
+                    break;
+                case Phase.End:
+                    if (!_named && _phaseTime > 2.8f) want = "end";
+                    else if (_named && _phaseTime - _signedAt > 0.8f) want = "signed";
+                    break;
+            }
+            if (want == null || !_shotsTaken.Add(want + "-r" + _round)) return;
+            if (_capRt == null || _capRt.width != Screen.width || _capRt.height != Screen.height)
+                _capRt = new RenderTexture(Screen.width, Screen.height, 24, RenderTextureFormat.ARGB32);
+            _capName = $"r{_round}-{want}";
+            _cam.targetTexture = _capRt;
+            _capArmed = true;
+        }
+
+        void CaptureEnd()
+        {
+            var tex = new Texture2D(_capRt.width, _capRt.height, TextureFormat.RGB24, false);
+            tex.ReadPixels(new Rect(0, 0, _capRt.width, _capRt.height), 0, 0);
+            tex.Apply();
+            RenderTexture.active = null;
+            _cam.targetTexture = null;
+            var path = System.IO.Path.Combine(_shotsDir, _capName + ".png");
+            System.IO.File.WriteAllBytes(path, tex.EncodeToPNG());
+            Destroy(tex);
+            Debug.Log("[SHOTS] " + path);
+            _capName = null; _capArmed = false;
+        }
     }
 }
