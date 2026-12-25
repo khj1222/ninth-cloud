@@ -247,7 +247,11 @@ namespace NinthCloud
                     var box = new Rect(p.x - 62, p.y - (just ? 100 : 62), 124, just ? 104 : 66);
                     var hit = box.Overlaps(head) ? head : board;
                     if (box.Overlaps(hit)) { float down = hit.yMax + 4 - box.y; p.y += down; box.y += down; } // slide the label out from behind the panel
-                    if (_labelRects.Exists(o => o.Overlaps(box))) continue;
+                    if (_labelRects.Exists(o => o.Overlaps(box)))
+                    {
+                        if (t.Entry != _skyline[0].Entry) continue;
+                        float down = _labelRects[0].yMax + 4 - box.y; p.y += down; box.y += down; // the day's best keeps its label, below the newest tower's
+                    }
                     _labelRects.Add(box);
                     if (just) Pill(p.x, p.y - 96, "JUST BUILT", 20, Pal.Gold, Pal.Ink, F.Bold, 14, 32);
                     Pill(p.x, p.y - 58, t.Entry.name, 26, just ? Pal.Gold : new Color(0.05f, 0.08f, 0.16f, 0.85f), just ? Pal.Ink : Color.white, F.Head, 16, 40);
