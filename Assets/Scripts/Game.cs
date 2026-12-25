@@ -356,7 +356,12 @@ namespace NinthCloud
             if (minSide < 1.0f) return "THE PENCIL TOWER";
             if (perfectShare > 0.7f) return "THE STRAIGHT ARROW";
             if (_cloudsPassed >= 6) return "THE STRATOSCRAPER";
-            if (_cloudsPassed >= 3) return "THE SKY LANCE";
+            if (_cloudsPassed >= 3) // most players finish here, so the name depends on how they built
+            {
+                if (perfectShare >= 0.3f) return "THE PLUMB LINE";
+                if (lean > 0.8f) return "THE TIPSY TOWER";
+                return minSide < 1.35f ? "THE HAIRPIN" : "THE SKY LANCE";
+            }
             if (minSide > 2.4f) return "THE BIG BLOCK";
             return "THE MIDTOWN";
         }
