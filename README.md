@@ -22,9 +22,9 @@ Every finished tower is saved and rebuilt in the attract screen, so over a day t
 
 ## Built for a booth
 - **One button, no tutorial.** The rules fit on one line at the bottom of the title screen.
-- **Fast turnover.** 20–60 s of play, a few seconds for the result, then straight back to the skyline.
+- **Fast turnover.** Up to 60 s of play, a few seconds for the result, then straight back to the skyline.
 - **A shared result.** Today's top 12 towers stand side by side on the title screen, rebuilt floor by floor from the saved runs,
-  each labelled with its builder's initials. The newest tower is marked "JUST BUILT".
+  labelled with their builders' initials where there is room. The newest tower is marked "JUST BUILT".
 - **Nothing lost on walk-away.** The tower is saved the moment the run ends; initials only rename it.
 - **Offline.** Scores and towers are a JSON file on disk. Staff quit by holding Esc for 1.5 s.
 - **No third-party assets.** Every mesh, texture and sound is generated from code at runtime. Text uses Bahnschrift,
@@ -47,11 +47,21 @@ NinthCloud.exe -batchmode -nographics -autoplay 40 -sigma 0.14 -speed 30 -seed 1
 ```
 `-sigma` is the bot's aiming error in world units. Each run logs one `[ROUND]` line (floors, perfects, clouds, summit,
 building name, live meshes, objects, managed memory). `-every N` changes the floors per cloud layer (default 6).
-Bot sweep used to choose 6: σ 0.06 tops out every run (~38 s), σ 0.14 about one run in three, σ 0.25 never.
+Bot sweep used to choose 6 (40 runs each, seed 1): σ 0.06 topped out in 39 runs, σ 0.14 in 13, σ 0.25 in none.
 
 Screenshots without a visible window: add `-shots <dir>`. The camera and UI render into an off-screen texture and the
 title, play, result and signed screens are saved as PNG files. This needs a graphics device, so run it windowed;
 `tools/hidden-desktop.ps1 -Exe <path to NinthCloud.exe> -ArgLine "..."` runs it on a separate, never-shown desktop.
+
+## How it was made
+The first version (`a0a2d07`, the Skyline prototype) was written with Claude Code in a terminal. From then on, code
+changes were made by Claude Code running as the agent in JetBrains Air inside Rider:
+- `3a995ee` Ninth Cloud: skyscraper stacking with nine clouds and a shared booth skyline.
+- `a54d9c7` Booth hardening from code review: end-screen input, leaderboard safety, labels.
+- `1bf67c8` Added an AudioListener; sound effects were never audible.
+- `126e37f` Softer sound effects; fixed the broken Lose sweep.
+- `d2f31c9` Title screen: kept labels on tall towers, fitted the help text.
+- `5469a82` Rider project files.
 
 ## License
 [MIT](LICENSE)
