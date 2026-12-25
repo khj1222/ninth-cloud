@@ -237,14 +237,16 @@ namespace NinthCloud
 
             // labels over the skyline towers
             _labelRects.Clear();
+            Rect head = new Rect(90, 36, 1100, 250), board = new Rect(1430, 40, 440, 496); // logo block and top-10 card
             for (int pass = 0; pass < 2; pass++)
                 foreach (var t in _skyline) // the newest tower claims its space first; others skip overlaps
                 {
                     bool just = _justBuilt != null && t.Entry == _justBuilt;
                     if (just != (pass == 0)) continue;
                     if (!ToCanvas(t.Top + Vector3.up * 1.2f, out var p)) continue;
-                    if ((p.x < 1000 && p.y < 380) || (p.x > 1380 && p.y < 600)) continue;
                     var box = new Rect(p.x - 62, p.y - (just ? 100 : 62), 124, just ? 104 : 66);
+                    var hit = box.Overlaps(head) ? head : board;
+                    if (box.Overlaps(hit)) { float down = hit.yMax + 4 - box.y; p.y += down; box.y += down; } // slide the label out from behind the panel
                     if (_labelRects.Exists(o => o.Overlaps(box))) continue;
                     _labelRects.Add(box);
                     if (just) Pill(p.x, p.y - 96, "JUST BUILT", 20, Pal.Gold, Pal.Ink, F.Bold, 14, 32);
@@ -272,7 +274,7 @@ namespace NinthCloud
             }
 
             // how to play + call to action
-            var H = new Rect(96, 954, 660, 84);
+            var H = new Rect(96, 954, 770, 84);
             Card(H, 20);
             Label(new Rect(H.x + 26, H.y + 8, 620, 36), "CLICK or SPACE drops the floor.  The overhang is cut off.", 24, Color.white, F.Bold, TextAnchor.MiddleLeft);
             Label(new Rect(H.x + 26, H.y + 42, 620, 34), "Three perfect drops in a row grow it back.  Every cloud adds a gold band.", 22, Pal.Dim, F.Body, TextAnchor.MiddleLeft);
