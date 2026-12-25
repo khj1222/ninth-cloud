@@ -118,6 +118,7 @@ namespace NinthCloud
             _kit = new Kit(Resources.Load<Material>("NinthLit"), Resources.Load<Material>("NinthSky"));
 
             _cam = new GameObject("Camera").AddComponent<Camera>();
+            _cam.gameObject.AddComponent<AudioListener>(); // without a listener Unity plays no sound
             _cam.transform.SetParent(transform, false);
             _cam.clearFlags = CameraClearFlags.SolidColor;
             _cam.backgroundColor = Pal.Bg;
