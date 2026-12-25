@@ -54,14 +54,15 @@ title, play, result and signed screens are saved as PNG files. This needs a grap
 `tools/hidden-desktop.ps1 -Exe <path to NinthCloud.exe> -ArgLine "..."` runs it on a separate, never-shown desktop.
 
 ## How it was made
-The first version (`a0a2d07`, the Skyline prototype) was written with Claude Code in a terminal. From then on, code
-changes were made by Claude Code running as the agent in JetBrains Air inside Rider:
-- `3a995ee` Ninth Cloud: skyscraper stacking with nine clouds and a shared booth skyline.
-- `a54d9c7` Booth hardening from code review: end-screen input, leaderboard safety, labels.
+The first version (`a0a2d07` the Skyline prototype, `3a995ee` Ninth Cloud and `a54d9c7` booth hardening, December 3)
+was written with Claude Code in a terminal. From `1bf67c8` on (December 25), changes were made by Claude Code running
+as the agent in JetBrains Air inside Rider:
 - `1bf67c8` Added an AudioListener; sound effects were never audible.
 - `126e37f` Softer sound effects; fixed the broken Lose sweep.
 - `d2f31c9` Title screen: kept labels on tall towers, fitted the help text.
 - `5469a82` Rider project files.
+- `71820c8` README: exact bot numbers, this section.
+- `e68431a` Title screen: the day's best tower always keeps its label.
 
 ## License
 [MIT](LICENSE)
