@@ -27,8 +27,8 @@ Every finished tower is saved and rebuilt in the attract screen, so over a day t
   labelled with their builders' initials where there is room. The newest tower is marked "JUST BUILT".
 - **Nothing lost on walk-away.** The tower is saved the moment the run ends; initials only rename it.
 - **Offline.** Scores and towers are a JSON file on disk. Staff quit by holding Esc for 1.5 s.
-- **No third-party assets.** Every mesh, texture and sound is generated from code at runtime. Text uses Bahnschrift,
-  which ships with Windows 10/11 and is read from the system at runtime (nothing is bundled), falling back to Segoe UI.
+- **No third-party assets.** The buildings, textures and sounds are generated from code at runtime; the clouds and sky
+  use Unity's built-in shapes. Text uses Bahnschrift, which ships with Windows 10/11 and is read from the system at runtime (nothing is bundled), falling back to Segoe UI.
 
 ## Play it (Windows 10/11, x64)
 Download the build from [Releases](../../releases), unzip, run `NinthCloud.exe`.
@@ -55,7 +55,7 @@ title, play, result and signed screens are saved as PNG files. This needs a grap
 
 ## How it was made
 The first version (`a0a2d07` the Skyline prototype, `3a995ee` Ninth Cloud and `a54d9c7` booth hardening, December 3)
-was written with Claude Code in a terminal. From `1bf67c8` on (December 25), changes were made by Claude Code running
+was written with Claude Code in a terminal. From `1bf67c8` on (December 25), code changes were made by Claude Code running
 as the agent in JetBrains Air inside Rider:
 - `1bf67c8` Added an AudioListener; sound effects were never audible.
 - `126e37f` Softer sound effects; fixed the broken Lose sweep.
@@ -63,6 +63,10 @@ as the agent in JetBrains Air inside Rider:
 - `5469a82` Rider project files.
 - `71820c8` README: exact bot numbers, this section.
 - `e68431a` Title screen: the day's best tower always keeps its label.
+- `44cb3f2` README: corrected which commits were made in Air.
+- `cda7af0` Building names: split the name most players got.
+
+The skyline screenshot and the last README edit were added with Claude Code outside the IDE.
 
 ## License
 [MIT](LICENSE)
